@@ -5767,9 +5767,11 @@ class StationMasterApp:
             if not pos:
                 continue
             lat, lon = pos
-            entity = get_country_name(call) or "?"
-            if is_dxcc_entity(entity):
-                all_entities.add(entity)
+            name = get_country_name(call)
+            entity = name or "?"
+            # « ? » (pays inconnu) ne doit pas compter comme une entité DXCC
+            if is_dxcc_entity(name):
+                all_entities.add(name)
             key = (round(lat), round(lon))
             if key not in points:
                 points[key] = {"count": 0, "entity": entity}

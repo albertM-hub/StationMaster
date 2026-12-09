@@ -5761,12 +5761,15 @@ class StationMasterApp:
         mode = self.heatmap_mode_var.get()
 
         points = {}
+        all_entities = set()  # toutes les entités DXCC des QSO placés (pas une par case)
         for call, grid in rows:
             pos = grid_to_latlon(grid)
             if not pos:
                 continue
             lat, lon = pos
             entity = get_country_name(call) or "?"
+            if is_dxcc_entity(entity):
+                all_entities.add(entity)
             key = (round(lat), round(lon))
             if key not in points:
                 points[key] = {"count": 0, "entity": entity}
@@ -5839,7 +5842,8 @@ class StationMasterApp:
 
         total_qsos = sum(v["count"] for v in points.values())
         total_pts = len(points)
-        n_ent = len({d["entity"] for d in points.values()})
+        # Compteur DXCC : même règle que les awards (is_dxcc_entity, sans WAE seules)
+        n_ent = len(all_entities)
         # QSO absents de la carte : sans locator ou locator invalide
         sans_loc = total_base - total_qsos
         placed = f"{total_qsos:,} QSOs placés sur {total_base:,}".replace(",", " ")

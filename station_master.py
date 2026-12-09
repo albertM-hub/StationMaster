@@ -5601,7 +5601,7 @@ class StationMasterApp:
         ttk.Button(
             ctrl,
             text="🔄 Générer la heatmap",
-            command=self._draw_heatmap,
+            command=self._heatmap_refresh,
             bootstyle="primary",
         ).pack(side="left", padx=5)
         ttk.Label(ctrl, text="Afficher par:").pack(side="left", padx=(15, 3))
@@ -5632,6 +5632,23 @@ class StationMasterApp:
         ttk.Combobox(
             ctrl, textvariable=self.heatmap_year_var, values=years, width=8
         ).pack(side="left", padx=3)
+        self.heatmap_arcs_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            ctrl,
+            text="Arcs (globe)",
+            variable=self.heatmap_arcs_var,
+            command=self._heatmap_refresh,
+            bootstyle="round-toggle",
+        ).pack(side="left", padx=(12, 3))
+        self._heatmap_globe = None
+        self._heatmap_globe_on = False
+        self._heatmap_globe_btn = ttk.Button(
+            ctrl,
+            text="🌍 Globe 3D",
+            command=self._heatmap_toggle_globe,
+            bootstyle="info-outline",
+        )
+        self._heatmap_globe_btn.pack(side="left", padx=8)
         self.heatmap_info_var = tk.StringVar(value="Chargement de la carte…")
         ttk.Label(ctrl, textvariable=self.heatmap_info_var, foreground="#f39c12").pack(
             side="right", padx=10
@@ -5666,7 +5683,7 @@ class StationMasterApp:
                     f.write(data)
             except Exception as e:
                 print(f"[Heatmap] téléchargement carte : {e}")
-                self._tk_queue.put(self._draw_heatmap)
+                self._tk_queue.put(self._heatmap_refresh)
                 return
         try:
             from PIL import Image
@@ -5674,7 +5691,7 @@ class StationMasterApp:
             self._heatmap_map_base = Image.open(map_file).convert("RGB")
         except Exception as e:
             print(f"[Heatmap] lecture carte : {e}")
-        self._tk_queue.put(self._draw_heatmap)
+        self._tk_queue.put(self._heatmap_refresh)
 
     def _heatmap_schedule_redraw(self):
         if self._heatmap_redraw_id:
@@ -5685,34 +5702,45 @@ class StationMasterApp:
     def _heatmap_ll2xy(lat, lon, w, h):
         return int((lon + 180) / 360 * w), int((90 - lat) / 180 * h)
 
-    def _draw_heatmap(self):
-        try:
-            from PIL import Image, ImageDraw, ImageTk
-        except ImportError:
-            self.heatmap_info_var.set("⚠️ Pillow requis : pip install Pillow")
-            return
+    def _heatmap_toggle_globe(self):
+        """Bascule entre la carte 2D et le globe 3D (module tab_globe, import local)."""
+        if self._heatmap_globe is None:
+            try:
+                from tab_globe import TabGlobe
 
-        canvas = self._heatmap_canvas
-        w = canvas.winfo_width()
-        h = canvas.winfo_height()
-        if w < 20 or h < 20:
-            return
-
-        # ── Fond carte ────────────────────────────────────────────────────────
-        if self._heatmap_map_base:
-            img = self._heatmap_map_base.copy().resize((w, h), Image.LANCZOS)
+                self._heatmap_globe = TabGlobe(
+                    self._heatmap_canvas.master, app=self
+                )
+            except Exception as e:
+                messagebox.showerror("Globe 3D", f"tab_globe.py indisponible :\n{e}")
+                return
+        self._heatmap_globe_on = not self._heatmap_globe_on
+        if self._heatmap_globe_on:
+            self._heatmap_canvas.pack_forget()
+            self._heatmap_globe.show()
+            self._heatmap_globe_btn.configure(text="🗺️ Carte 2D")
         else:
-            img = Image.new("RGB", (w, h), (10, 20, 50))
-            d0 = ImageDraw.Draw(img)
-            for lat in range(-60, 91, 30):
-                y0 = self._heatmap_ll2xy(lat, 0, w, h)[1]
-                d0.line([(0, y0), (w, y0)], fill=(30, 40, 70))
-            for lon in range(-180, 181, 30):
-                x0 = self._heatmap_ll2xy(0, lon, w, h)[0]
-                d0.line([(x0, 0), (x0, h)], fill=(30, 40, 70))
+            self._heatmap_globe.hide()
+            self._heatmap_canvas.pack(fill="both", expand=True)
+            self._heatmap_globe_btn.configure(text="🌍 Globe 3D")
+        self._heatmap_refresh()
 
-        draw = ImageDraw.Draw(img, "RGBA")
+    def _heatmap_refresh(self):
+        """Redessine la vue active (carte 2D ou globe 3D)."""
+        if getattr(self, "_heatmap_globe_on", False) and self._heatmap_globe:
+            self._heatmap_globe.refresh()
+        else:
+            self._draw_heatmap()
 
+    def _heatmap_home(self):
+        """(lat, lon) de la station d'après MY_GRID, ou None."""
+        return grid_to_latlon(MY_GRID)
+
+    def _heatmap_styled_points(self):
+        """Points des QSO (mode et année choisis) prêts à dessiner, communs à la
+        carte 2D et au globe 3D.
+        Retourne un dict : points [(lat, lon, (r, g, b), rayon)], legend
+        [(nom, (r, g, b))], info (bandeau), status (barre d'outils), home, call."""
         # ── Données QSOs ──────────────────────────────────────────────────────
         c = self.conn.cursor()
         year = getattr(self, "heatmap_year_var", None)
@@ -5722,10 +5750,14 @@ class StationMasterApp:
                 "SELECT callsign, grid FROM qsos WHERE grid != '' AND qso_date LIKE ?",
                 (f"{year}%",),
             ).fetchall()
+            total_base = c.execute(
+                "SELECT COUNT(*) FROM qsos WHERE qso_date LIKE ?", (f"{year}%",)
+            ).fetchone()[0]
         else:
             rows = c.execute(
                 "SELECT callsign, grid FROM qsos WHERE grid != ''"
             ).fetchall()
+            total_base = c.execute("SELECT COUNT(*) FROM qsos").fetchone()[0]
         mode = self.heatmap_mode_var.get()
 
         points = {}
@@ -5780,20 +5812,14 @@ class StationMasterApp:
             "AN": "Antarctique",
         }
 
+        styled = []
+        legend = []
         if mode == "Densité QSOs":
             max_c = max((v["count"] for v in points.values()), default=1)
             for (lat, lon), data in points.items():
                 t = data["count"] / max_c
-                r = int(80 + 175 * t)
-                g = int(200 * (1 - t * 0.8))
-                size = max(2, int(2 + 6 * t))
-                x, y = self._heatmap_ll2xy(lat, lon, w, h)
-                draw.ellipse(
-                    [x - size, y - size, x + size, y + size],
-                    fill=(r, g, 0, 210),
-                    outline=(255, 255, 255, 40),
-                )
-
+                color = (int(80 + 175 * t), int(200 * (1 - t * 0.8)), 0)
+                styled.append((lat, lon, color, max(2, int(2 + 6 * t))))
         elif mode == "Continents":
             for (lat, lon), data in points.items():
                 entity = data["entity"]
@@ -5802,67 +5828,90 @@ class StationMasterApp:
                     if row[1] == entity:
                         cont = row[2]
                         break
-                color = _CONT_RGB.get(cont, (150, 150, 150))
-                x, y = self._heatmap_ll2xy(lat, lon, w, h)
-                draw.ellipse(
-                    [x - 4, y - 4, x + 4, y + 4],
-                    fill=(*color, 210),
-                    outline=(255, 255, 255, 40),
-                )
-            # Légende
-            lx = 10
-            ly = h - len(_CONT_RGB) * 16 - 12
-            draw.rectangle(
-                [lx - 3, ly - 3, lx + 118, ly + len(_CONT_RGB) * 16 + 3],
-                fill=(0, 0, 0, 160),
-            )
-            for i, (cont, color) in enumerate(_CONT_RGB.items()):
-                y0 = ly + i * 16
-                draw.ellipse([lx, y0 + 2, lx + 10, y0 + 12], fill=(*color, 255))
-                draw.text(
-                    (lx + 14, y0),
-                    _CONT_NAMES.get(cont, cont),
-                    fill=(200, 200, 200, 230),
-                )
-
+                styled.append((lat, lon, _CONT_RGB.get(cont, (150, 150, 150)), 4))
+            legend = [(_CONT_NAMES.get(k, k), v) for k, v in _CONT_RGB.items()]
         else:  # Entités DXCC
             entities = list({d["entity"] for d in points.values()})
             ent_color = {e: _PAL[i % len(_PAL)] for i, e in enumerate(entities)}
             for (lat, lon), data in points.items():
                 color = ent_color.get(data["entity"], (170, 170, 170))
-                x, y = self._heatmap_ll2xy(lat, lon, w, h)
-                draw.ellipse(
-                    [x - 4, y - 4, x + 4, y + 4],
-                    fill=(*color, 210),
-                    outline=(255, 255, 255, 30),
-                )
+                styled.append((lat, lon, color, 2))  # rayon réduit (4 → 2)
 
-        # ── Marqueur station ──────────────────────────────────────────────────
-        home = grid_to_latlon(MY_GRID)
-        if home:
-            hx, hy = self._heatmap_ll2xy(home[0], home[1], w, h)
-            draw.ellipse([hx - 7, hy - 7, hx + 7, hy + 7], fill=(255, 165, 0, 255))
-            draw.ellipse(
-                [hx - 11, hy - 11, hx + 11, hy + 11],
-                outline=(255, 165, 0, 180),
-                width=2,
-            )
-            draw.text((hx + 13, hy - 7), MY_CALL, fill=(255, 255, 255, 230))
-
-        # ── Bandeau stats ─────────────────────────────────────────────────────
         total_qsos = sum(v["count"] for v in points.values())
         total_pts = len(points)
         n_ent = len({d["entity"] for d in points.values()})
-        info = f"  {total_qsos} QSOs  •  {total_pts} locators  •  {n_ent} entités  •  {mode}  "
-        draw.rectangle([0, 0, w, 18], fill=(0, 0, 0, 160))
-        draw.text((6, 2), info, fill=(243, 156, 18, 230))
+        # QSO absents de la carte : sans locator ou locator invalide
+        sans_loc = total_base - total_qsos
+        placed = f"{total_qsos:,} QSOs placés sur {total_base:,}".replace(",", " ")
+        if sans_loc:
+            placed += f" ({sans_loc} sans locator valide)"
+        # Légende : la station d'abord, puis la signification des points
+        if mode == "Densité QSOs":
+            legend = [("Peu de QSO", (80, 200, 0)), ("Beaucoup de QSO", (255, 40, 0))]
+        elif mode != "Continents":
+            legend = [(f"Contact : une couleur par entité ({n_ent})", "multi")]
+        legend = [(f"{MY_CALL} : ma station", (255, 255, 255))] + legend
+        return {
+            "points": styled,
+            "legend": legend,
+            "info": f"  {placed}  |  {total_pts} locators  |  {n_ent} entités  |  {mode}  ",
+            "status": f"{placed} • {total_pts} locators uniques • {n_ent} entités",
+            "home": self._heatmap_home(),
+            "call": MY_CALL,
+        }
+
+    def _draw_heatmap(self):
+        try:
+            from PIL import Image, ImageDraw, ImageTk
+        except ImportError:
+            self.heatmap_info_var.set("⚠️ Pillow requis : pip install Pillow")
+            return
+
+        canvas = self._heatmap_canvas
+        w = canvas.winfo_width()
+        h = canvas.winfo_height()
+        if w < 20 or h < 20:
+            return
+
+        # ── Fond carte ────────────────────────────────────────────────────────
+        if self._heatmap_map_base:
+            img = self._heatmap_map_base.copy().resize((w, h), Image.LANCZOS)
+        else:
+            img = Image.new("RGB", (w, h), (10, 20, 50))
+            d0 = ImageDraw.Draw(img)
+            for lat in range(-60, 91, 30):
+                y0 = self._heatmap_ll2xy(lat, 0, w, h)[1]
+                d0.line([(0, y0), (w, y0)], fill=(30, 40, 70))
+            for lon in range(-180, 181, 30):
+                x0 = self._heatmap_ll2xy(0, lon, w, h)[0]
+                d0.line([(x0, 0), (x0, h)], fill=(30, 40, 70))
+
+        draw = ImageDraw.Draw(img, "RGBA")
+        data = self._heatmap_styled_points()
+
+        # ── Points ────────────────────────────────────────────────────────────
+        for lat, lon, color, size in data["points"]:
+            x, y = self._heatmap_ll2xy(lat, lon, w, h)
+            draw.ellipse(
+                [x - size, y - size, x + size, y + size],
+                fill=(*color, 210),
+                outline=(255, 255, 255, 40),
+            )
+
+        # ── Station, légende et bandeau (module commun avec le globe 3D) ─────
+        import heatmap_overlay as hov
+
+        home = data["home"]
+        if home:
+            hx, hy = self._heatmap_ll2xy(home[0], home[1], w, h)
+            hov.draw_station(draw, hx, hy, MY_CALL)
+        hov.draw_legend(draw, data["legend"], h)
+        hov.draw_banner(draw, w, data["info"])
 
         self._heatmap_photo = ImageTk.PhotoImage(img)
         canvas.delete("all")
         canvas.create_image(0, 0, anchor="nw", image=self._heatmap_photo)
-        self.heatmap_info_var.set(
-            f"{total_qsos} QSOs • {total_pts} locators uniques • {n_ent} entités"
-        )
+        self.heatmap_info_var.set(data["status"])
 
     # ==========================================
     # --- QSL CARD DESIGNER ---

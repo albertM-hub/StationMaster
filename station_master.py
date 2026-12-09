@@ -2391,7 +2391,7 @@ class StationMasterApp:
         ).pack(side="right", padx=10)
         ttk.Button(
             qsl_bar,
-            text="📤 Renvoyer QSO sélectionné",
+            text="📤 Envoyer QSO sélectionné",
             command=self._resend_selected_qso,
             bootstyle="success-outline",
         ).pack(side="right", padx=4)
